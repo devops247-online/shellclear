@@ -25,20 +25,20 @@ jobs:
     strategy:
       matrix:
         check: [modverify, govulncheck, grype, trivy]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: "1.27.5"
       - name: ${{ matrix.check }}
         run: scripts/security-scan.sh ${{ matrix.check }}
 
   goreleaser:
     needs: security
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write      # create the GitHub release
       id-token: write      # sign build provenance
@@ -50,13 +50,13 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: "1.27.5"
       - name: test before releasing
         run: go test -race ./...
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -70,7 +70,7 @@ jobs:
     # before it is published. Stable releases only (no "-rc" tags).
     needs: goreleaser
     if: ${{ !contains(inputs.tag || github.ref_name, '-') }}
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,7 +99,7 @@ jobs:
 
   publish-formula:
     needs: formula
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: check the tap deploy key
         id: key

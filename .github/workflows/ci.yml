@@ -14,18 +14,25 @@ concurrency:
 
 jobs:
   test:
-    name: test (${{ matrix.os }}, go ${{ matrix.go }})
+    # Check names use stable labels, not versions: the main branch ruleset
+    # requires them by name, so bumping a runner or Go version must not
+    # rename a required check.
+    name: test (${{ matrix.os.label }}, go ${{ matrix.go.label }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        go: ["1.22.x", stable]
-    runs-on: ${{ matrix.os }}
+        os:
+          - { label: ubuntu, runner: ubuntu-26.04 }
+          - { label: macos, runner: macos-26 }
+        go:
+          - { label: min, version: "1.22.12" }      # minimum from go.mod
+          - { label: current, version: "1.27.5" }   # latest stable
+    runs-on: ${{ matrix.os.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go }}
+          go-version: ${{ matrix.go.version }}
       - name: go vet
         run: go vet ./...
       - name: go test
@@ -45,14 +52,14 @@ jobs:
     # main; README.md reads it through a shields.io endpoint badge.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write  # push to the badges branch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: "1.27.5"
       - name: measure coverage
         id: cov
         run: |
@@ -87,15 +94,15 @@ jobs:
           git push origin badges
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+          go-version: "1.27.5"
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
-          version: v2.14.0
+          version: v2.16.0
 
   fuzz:
     name: fuzz (${{ matrix.target }})
@@ -108,12 +115,12 @@ jobs:
           # The fast path of rules.Set.Find against the plain algorithm.
           - target: FuzzFindEquivalence
             pkg: rules
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: "1.27.5"
       - name: fuzz for 30 seconds
         run: go test ./internal/${{ matrix.pkg }}/ -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 30s
       - name: keep failing inputs
@@ -131,28 +138,28 @@ jobs:
       fail-fast: false
       matrix:
         check: [modverify, govulncheck, grype, trivy, osv, capslock]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: "1.27.5"
       - name: ${{ matrix.check }}
         run: scripts/security-scan.sh ${{ matrix.check }}
 
   release-dry-run:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: stable
+          go-version: "1.27.5"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: v2.20.6
           args: release --snapshot --clean
       - name: render the Homebrew formula
         run: |
