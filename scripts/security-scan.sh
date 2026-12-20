@@ -22,17 +22,17 @@
 # CI) and the upstream Aqua Security build on macOS, where the mirror has none.
 set -uo pipefail
 
-GOVULNCHECK_VERSION=v1.8.0
-GRYPE_VERSION=v0.119.0
-OSV_SCANNER_VERSION=v2.6.0
-CAPSLOCK_VERSION=v0.3.3
-TRIVY_VERSION=0.74.0
+GOVULNCHECK_VERSION=v1.11.0
+GRYPE_VERSION=v0.124.0
+OSV_SCANNER_VERSION=v2.8.0
+CAPSLOCK_VERSION=v0.3.4
+TRIVY_VERSION=0.77.0
 TRIVY_MIRROR=https://github.com/TrendSpider/trivy/releases/download
 TRIVY_UPSTREAM=https://github.com/aquasecurity/trivy/releases/download
-TRIVY_SHA256_LINUX_AMD64=84e3d7100c9614087ae40773a8213adc0942d99d15f3f84b1be02800164f349c  # mirror
-TRIVY_SHA256_LINUX_ARM64=f8640f1e9e450827484dc75722cacd4edf00293b66ba17c8a58945c20c0a6379  # mirror
-TRIVY_SHA256_MACOS_AMD64=472816f6888dda689d075c30254d4210b4d1035acf365aa72332f584c2f60485  # upstream
-TRIVY_SHA256_MACOS_ARM64=1caada5e0e2091909357c7525d3aa76f4b660b13821bc143b190c7483e31cc11  # upstream
+TRIVY_SHA256_LINUX_AMD64=da5488b02f5b88998ec9b4ebb357c7941f56fe14b47377359e25d501c7d6576a  # mirror
+TRIVY_SHA256_LINUX_ARM64=20ff18af9e3bb1f62e021e8cf4e3058f0d45a83ba4a6b7908cc72e724d19673d  # mirror
+TRIVY_SHA256_MACOS_AMD64=80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7  # upstream
+TRIVY_SHA256_MACOS_ARM64=83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5  # upstream
 # Tried in order; Trivy falls back to the next one when a registry fails.
 TRIVY_DB_REPOSITORIES=public.ecr.aws/aquasecurity/trivy-db:2,mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
 INFO_TIMEOUT=300 # seconds; informational tools must never stall a build
