@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,5 +193,54 @@ func TestPopSameBaseNameInStashOrder(t *testing.T) {
 	}
 	if got := read(t, fb.Path); got != "two\nthree\n" {
 		t.Fatalf("b = %q", got)
+	}
+}
+
+// chdir makes relative paths resolve against dir for the rest of the test.
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+}
+
+func TestRelativePathStashAndPop(t *testing.T) {
+	e := newEnv(t, Mask)
+	o := newOps(e)
+	f := e.file(t, "hist", "one\n", history.Bash)
+	chdir(t, filepath.Dir(f.Path))
+	f.Path = "hist" // as given with --file; RealPath stays absolute
+	if _, err := o.Stash(f); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Pop(f); err != nil {
+		t.Fatalf("pop: %v", err)
+	}
+	if got := read(t, f.RealPath); got != "one\n" {
+		t.Fatalf("history = %q", got)
+	}
+}
+
+func TestRelativePathBackupSourceIsAbsolute(t *testing.T) {
+	e := newEnv(t, Mask)
+	f := e.file(t, "hist", "export GITHUB_TOKEN=ghp_"+strings.Repeat("a", 36)+"\n", history.Bash)
+	chdir(t, filepath.Dir(f.Path))
+	f.Path = "hist"
+	p, err := e.c.Plan(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.c.Backup = true
+	out, err := e.c.Apply(p)
+	if err != nil || out.Backup == nil {
+		t.Fatalf("Apply = %+v, %v", out, err)
+	}
+	if !filepath.IsAbs(out.Backup.Meta.Source) {
+		t.Fatalf("source = %q: restore from another directory would write there", out.Backup.Meta.Source)
 	}
 }
