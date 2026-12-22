@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -272,7 +274,13 @@ func (a *App) cmdPop(g *globals, args []string) (int, error) {
 	if g.ai {
 		return exitError, usageError{"pop: --ai is not supported"}
 	}
-	files, err := a.detect(g)
+	stashes, err := a.stateDir(g).Stashes()
+	if err != nil {
+		return exitError, err
+	}
+	withStash := *a
+	withStash.Env = withStashed(a.Env, stashes)
+	files, err := withStash.detect(g)
 	if err != nil {
 		return exitError, err
 	}
@@ -298,6 +306,43 @@ func (a *App) cmdPop(g *globals, args []string) (int, error) {
 		fmt.Fprintln(a.Stdout, "No stash to pop.")
 	}
 	return exitOK, nil
+}
+
+// withStashed returns env in which a history file that was deleted after it
+// was stashed still exists, so that detection finds it and pop recreates it.
+func withStashed(env history.Env, stashes []state.Stash) history.Env {
+	bySource := make(map[string]string, len(stashes))
+	for _, s := range stashes {
+		bySource[s.Meta.Source] = s.Path
+	}
+	stat, realpath := env.Stat, env.Realpath
+	// A missing file cannot be resolved, but its directory can.
+	env.Realpath = func(p string) (string, error) {
+		if realpath == nil {
+			return p, nil
+		}
+		r, err := realpath(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			var dir string
+			if dir, err = realpath(filepath.Dir(p)); err == nil {
+				r = filepath.Join(dir, filepath.Base(p))
+			}
+		}
+		return r, err
+	}
+	env.Stat = func(p string) (fs.FileInfo, error) {
+		fi, err := stat(p)
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fi, err
+		}
+		if r, rerr := env.Realpath(p); rerr == nil {
+			if stash, ok := bySource[r]; ok {
+				return stat(stash)
+			}
+		}
+		return nil, err
+	}
+	return env
 }
 
 func (a *App) cmdRestore(g *globals, args []string) (int, error) {

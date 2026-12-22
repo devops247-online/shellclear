@@ -308,47 +308,52 @@ type Stash struct {
 	Meta Meta
 }
 
-// stashPath returns where f is (or would be) stashed. Two files with the same
-// base name get distinct stash names by a hash of the source path.
-func (d Dir) stashPath(f history.File) (string, error) {
+// stashPaths returns the two names f can be stashed under: its base name, or
+// that plus a hash of the source path when another file holds the plain one.
+func (d Dir) stashPaths(f history.File) (plain, hashed string, err error) {
 	dir, err := d.sub(stashDir, string(f.Shell))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	plain := filepath.Join(dir, filepath.Base(f.RealPath))
-	m, err := readMeta(plain + sidecarExt)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && m.Source == f.RealPath) {
-		return plain, nil
-	}
+	plain = filepath.Join(dir, filepath.Base(f.RealPath))
 	sum := sha256.Sum256([]byte(f.RealPath))
-	return plain + "." + hex.EncodeToString(sum[:4]), nil
+	return plain, plain + "." + hex.EncodeToString(sum[:4]), nil
 }
 
-// FindStash returns the stash of f.
+// FindStash returns the stash of f. Both names are checked: the plain one may
+// have become free after f was stashed under the hashed one.
 func (d Dir) FindStash(f history.File) (Stash, error) {
-	p, err := d.stashPath(f)
+	plain, hashed, err := d.stashPaths(f)
 	if err != nil {
 		return Stash{}, err
 	}
-	m, err := readMeta(p + sidecarExt)
+	if m, err := readMeta(plain + sidecarExt); err == nil && m.Source == f.RealPath {
+		return Stash{Path: plain, Meta: m}, nil
+	}
+	m, err := readMeta(hashed + sidecarExt)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Stash{}, ErrNoStash
 	}
 	if err != nil {
 		return Stash{}, err
 	}
-	return Stash{Path: p, Meta: m}, nil
+	return Stash{Path: hashed, Meta: m}, nil
 }
 
 // CreateStash stores data as the stash of f. It fails with ErrStashExists
 // when f already has one.
 func (d Dir) CreateStash(f history.File, data []byte, now time.Time) (Stash, error) {
-	p, err := d.stashPath(f)
+	if _, err := d.FindStash(f); err == nil {
+		return Stash{}, ErrStashExists
+	} else if !errors.Is(err, ErrNoStash) {
+		return Stash{}, err
+	}
+	p, hashed, err := d.stashPaths(f)
 	if err != nil {
 		return Stash{}, err
 	}
 	if _, err := os.Lstat(p + sidecarExt); err == nil {
-		return Stash{}, ErrStashExists
+		p = hashed // the plain name belongs to another file
 	}
 	if err := safefile.WriteNew(p, data, filePerm); err != nil {
 		if errors.Is(err, fs.ErrExist) {
@@ -362,6 +367,23 @@ func (d Dir) CreateStash(f history.File, data []byte, now time.Time) (Stash, err
 		return Stash{}, err
 	}
 	return Stash{Path: p, Meta: m}, nil
+}
+
+// Stashes lists every stash.
+func (d Dir) Stashes() ([]Stash, error) {
+	paths, err := filepath.Glob(filepath.Join(d.Root, stashDir, "*", "*"+sidecarExt))
+	if err != nil {
+		return nil, err
+	}
+	var out []Stash
+	for _, p := range paths {
+		m, err := readMeta(p)
+		if err != nil {
+			continue // not ours or incomplete
+		}
+		out = append(out, Stash{Path: strings.TrimSuffix(p, sidecarExt), Meta: m})
+	}
+	return out, nil
 }
 
 // ReadStash returns the stash content after checking its checksum.

@@ -166,3 +166,31 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("err = %v, want ErrCorrupt", err)
 	}
 }
+
+func TestPopSameBaseNameInStashOrder(t *testing.T) {
+	e := newEnv(t, Mask)
+	o := newOps(e)
+	_ = os.MkdirAll(filepath.Join(e.dir, "a"), 0o700)
+	_ = os.MkdirAll(filepath.Join(e.dir, "b"), 0o700)
+	fa := e.file(t, "a/hist", "one\n", history.Bash)
+	fb := e.file(t, "b/hist", "two\n", history.Bash)
+	for _, f := range []history.File{fa, fb} {
+		if _, err := o.Stash(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := o.Pop(fa); err != nil {
+		t.Fatal(err)
+	}
+	// The plain stash name is free again, but b still has its stash.
+	_ = os.WriteFile(fb.Path, []byte("three\n"), 0o600)
+	if _, err := o.Stash(fb); !errors.Is(err, state.ErrStashExists) {
+		t.Fatalf("second stash of b: %v, want ErrStashExists", err)
+	}
+	if _, err := o.Pop(fb); err != nil {
+		t.Fatalf("pop b: %v", err)
+	}
+	if got := read(t, fb.Path); got != "two\nthree\n" {
+		t.Fatalf("b = %q", got)
+	}
+}

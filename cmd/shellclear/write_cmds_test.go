@@ -189,3 +189,51 @@ func TestRestoreCLI(t *testing.T) {
 		t.Fatalf("prune from config: code %d, %q %q", code, ta.stdout, ta.stderr)
 	}
 }
+
+func TestPopRecreatesDeletedHistory(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		ta := newTestApp(t)
+		ta.withHistory(t)
+		orig := ta.read(t, ".bash_history")
+		p := filepath.Join(ta.home, ".bash_history")
+		if code := ta.run("stash"); code != exitOK {
+			t.Fatalf("stash: code %d, %s", code, ta.stderr)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"pop"}
+		if explicit {
+			args = append(args, "--file", p)
+		}
+		if code := ta.run(args...); code != exitOK || !strings.Contains(ta.stdout.String(), "~/.bash_history: restored") {
+			t.Fatalf("%v: code %d, %q %q", args, code, ta.stdout, ta.stderr)
+		}
+		if got := ta.read(t, ".bash_history"); got != orig {
+			t.Fatalf("%v: history = %q", args, got)
+		}
+	}
+}
+
+func TestPopDeletedHistoryBehindSymlinkedDir(t *testing.T) {
+	ta := newTestApp(t)
+	ta.write(t, "real/bash_history", "ls\n")
+	if err := os.Symlink(filepath.Join(ta.home, "real"), filepath.Join(ta.home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(ta.home, "link", "bash_history")
+	if code := ta.run("stash", "--file", p); code != exitOK {
+		t.Fatalf("stash: code %d, %s", code, ta.stderr)
+	}
+	_ = os.Remove(p)
+	if code := ta.run("pop", "--file", p); code != exitOK || ta.read(t, "real/bash_history") != "ls\n" {
+		t.Fatalf("pop: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+}
+
+func TestPopMissingFileWithoutStash(t *testing.T) {
+	ta := newTestApp(t)
+	if code := ta.run("pop", "--file", filepath.Join(ta.home, ".bash_history")); code != exitError {
+		t.Fatalf("code %d, %q", code, ta.stdout)
+	}
+}
