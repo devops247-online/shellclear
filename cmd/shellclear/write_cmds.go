@@ -387,12 +387,15 @@ func (a *App) cmdRestore(g *globals, args []string) (int, error) {
 			return exitError, err
 		}
 		fmt.Fprintf(a.Stdout, "Deleted %d %s.\n", len(removed), pluralize(len(removed), "backup", "backups"))
-		return exitOK, nil
+		return exitOK, a.warnIncompleteBackups(st)
 	}
 
 	if name == "" {
 		list, err := st.Backups()
 		if err != nil {
+			return exitError, err
+		}
+		if err := a.warnIncompleteBackups(st); err != nil {
 			return exitError, err
 		}
 		if len(list) == 0 {
@@ -422,6 +425,21 @@ func (a *App) cmdRestore(g *globals, args []string) (int, error) {
 	}
 	fmt.Fprintf(a.Stdout, "  %s\n", restartHints[string(b.Meta.Shell)])
 	return exitOK, nil
+}
+
+// warnIncompleteBackups tells the user about backups that restore cannot use
+// but that may still contain secrets.
+func (a *App) warnIncompleteBackups(st state.Dir) error {
+	incomplete, err := st.IncompleteBackups()
+	if err != nil || len(incomplete) == 0 {
+		return err
+	}
+	fmt.Fprintf(a.Stderr, "shellclear: warning: %d incomplete %s without valid metadata may contain secrets; 'shellclear restore --prune --keep 0' deletes them with all other backups\n",
+		len(incomplete), pluralize(len(incomplete), "backup", "backups"))
+	for _, b := range incomplete {
+		fmt.Fprintf(a.Stderr, "  %s\n", displayPath(b.Path, a.Env.Home))
+	}
+	return nil
 }
 
 // expectsValue reports whether the last collected flag needs a value, so the

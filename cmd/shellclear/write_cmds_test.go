@@ -237,3 +237,22 @@ func TestPopMissingFileWithoutStash(t *testing.T) {
 		t.Fatalf("code %d, %q", code, ta.stdout)
 	}
 }
+
+func TestRestoreWarnsAboutIncompleteBackups(t *testing.T) {
+	ta := newTestApp(t)
+	ta.withHistory(t)
+	ta.run("clear", "--yes")
+	metas, _ := filepath.Glob(filepath.Join(ta.home, ".shellclear", "backups", "zsh", ".*.json"))
+	if len(metas) != 1 {
+		t.Fatalf("sidecars: %v", metas)
+	}
+	_ = os.Remove(metas[0])
+	for _, args := range [][]string{{"restore"}, {"restore", "--prune", "--keep", "5"}} {
+		if code := ta.run(args...); code != exitOK || !strings.Contains(ta.stderr.String(), "1 incomplete backup") {
+			t.Fatalf("%v: code %d, stderr %q", args, code, ta.stderr)
+		}
+	}
+	if code := ta.run("restore", "--prune", "--keep", "0"); code != exitOK || !strings.Contains(ta.stdout.String(), "Deleted 2 backups") || ta.stderr.Len() != 0 {
+		t.Fatalf("prune: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+}

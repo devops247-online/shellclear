@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,8 @@ const (
 	backupExt  = ".bak"
 	stampFmt   = "20060102T150405"
 	filePerm   = 0o600
+
+	pruneLockTimeout = 10 * time.Second
 )
 
 // Errors reported to the user.
@@ -217,18 +220,32 @@ func ignoreMissing(err error) error {
 
 // Backups lists backups, newest first.
 func (d Dir) Backups() ([]Backup, error) {
+	out, _, err := d.listBackups()
+	return out, err
+}
+
+// IncompleteBackups lists backups whose metadata is missing or broken, for
+// example after a crash. They cannot be restored but may contain secrets.
+func (d Dir) IncompleteBackups() ([]Backup, error) {
+	_, incomplete, err := d.listBackups()
+	return incomplete, err
+}
+
+// backupNameRe matches the file names CreateBackup generates.
+var backupNameRe = regexp.MustCompile(`\.\d{8}T\d{6}(-\d+)?\.bak$`)
+
+func (d Dir) listBackups() (out, incomplete []Backup, err error) {
 	paths, err := filepath.Glob(filepath.Join(d.Root, backupsDir, "*", "*"+backupExt))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Backup
 	for _, p := range paths {
-		m, err := readMeta(p + sidecarExt)
-		if err != nil {
-			continue // not ours or incomplete
+		b := Backup{Name: filepath.Base(filepath.Dir(p)) + "/" + filepath.Base(p), Path: p}
+		if b.Meta, err = readMeta(p + sidecarExt); err == nil {
+			out = append(out, b)
+		} else if backupNameRe.MatchString(p) {
+			incomplete = append(incomplete, b)
 		}
-		shell := filepath.Base(filepath.Dir(p))
-		out = append(out, Backup{Name: shell + "/" + filepath.Base(p), Path: p, Meta: m})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if !out[i].Meta.Created.Equal(out[j].Meta.Created) {
@@ -236,7 +253,7 @@ func (d Dir) Backups() ([]Backup, error) {
 		}
 		return backupSeq(out[i].Path) > backupSeq(out[j].Path)
 	})
-	return out, nil
+	return out, incomplete, nil
 }
 
 // backupSeq returns N for "<name>.<stamp>-N.bak" and 0 without a suffix.
@@ -282,13 +299,29 @@ func (d Dir) ResolveBackup(name string) (Backup, error) {
 func (d Dir) ReadBackup(b Backup) ([]byte, error) { return readVerified(b.Path, b.Meta) }
 
 // Prune keeps the newest keep backups per source file and deletes the rest.
+// Incomplete backups have no known source, so only keep == 0 deletes them.
 func (d Dir) Prune(keep int) ([]Backup, error) {
-	all, err := d.Backups()
+	// Without the lock, a backup that clear is still writing would look
+	// incomplete.
+	unlock, err := d.Lock(pruneLockTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	all, incomplete, err := d.listBackups()
 	if err != nil {
 		return nil, err
 	}
 	count := map[string]int{}
 	var removed []Backup
+	if keep == 0 {
+		for _, b := range incomplete {
+			if err := d.RemoveBackup(b); err != nil {
+				return removed, err
+			}
+			removed = append(removed, b)
+		}
+	}
 	for _, b := range all {
 		count[b.Meta.Source]++
 		if count[b.Meta.Source] <= keep {

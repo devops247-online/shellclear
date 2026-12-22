@@ -148,3 +148,31 @@ func TestBadMetadataIsReported(t *testing.T) {
 		t.Fatal("broken sidecar accepted")
 	}
 }
+
+func TestPruneIncompleteBackups(t *testing.T) {
+	d, f := newDir(t)
+	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
+	good, _ := d.CreateBackup(f, []byte("good\n"), now)
+	noMeta, _ := d.CreateBackup(f, []byte("secret\n"), now)
+	badMeta, _ := d.CreateBackup(f, []byte("secret\n"), now)
+	_ = os.Remove(noMeta.Path + ".json")
+	_ = os.WriteFile(badMeta.Path+".json", []byte("{"), 0o600)
+	stray := filepath.Join(filepath.Dir(good.Path), "stray.bak")
+	_ = os.WriteFile(stray, nil, 0o600)
+
+	// Their source is unknown, so they cannot be counted per file.
+	if removed, err := d.Prune(1); err != nil || len(removed) != 0 {
+		t.Fatalf("Prune(1) = %+v, %v", removed, err)
+	}
+	if removed, err := d.Prune(0); err != nil || len(removed) != 3 {
+		t.Fatalf("Prune(0) removed %d, %v; want 3", len(removed), err)
+	}
+	for _, p := range []string{good.Path, noMeta.Path, badMeta.Path, badMeta.Path + ".json"} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is left", filepath.Base(p))
+		}
+	}
+	if _, err := os.Stat(stray); err != nil {
+		t.Errorf("a file that is not a backup was deleted: %v", err)
+	}
+}
