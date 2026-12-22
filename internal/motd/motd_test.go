@@ -149,6 +149,21 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+func TestFailingFileDoesNotHideOthers(t *testing.T) {
+	c, dir := checker(t)
+	missing := history.File{Path: "gone", RealPath: filepath.Join(dir, "gone"), Shell: history.Zsh}
+	a := write(t, filepath.Join(dir, "a"), secretLine)
+	b := write(t, filepath.Join(dir, "b"), secretLine)
+	n, st, err := c.Count([]history.File{a, missing, b})
+	if n != 2 || st.Full != 2 || err == nil {
+		t.Fatalf("n = %d, %+v, err = %v; want 2 found and the error reported", n, st, err)
+	}
+	// The good files are cached despite the failure.
+	if n, st, _ := c.Count([]history.File{a, missing, b}); n != 2 || st.Hits != 2 {
+		t.Fatalf("second run: n = %d, %+v", n, st)
+	}
+}
+
 func TestFinished(t *testing.T) {
 	cases := []struct {
 		s    history.Shell

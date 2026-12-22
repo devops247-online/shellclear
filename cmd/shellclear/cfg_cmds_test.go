@@ -150,3 +150,20 @@ func TestMotdNeverFails(t *testing.T) {
 		t.Fatalf("verbose error missing: %q", ta.stderr)
 	}
 }
+
+func TestMotdReportsDespiteUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	ta := newTestApp(t)
+	ta.withHistory(t)
+	if err := os.Chmod(filepath.Join(ta.home, ".zsh_history"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if code := ta.run("motd"); code != exitOK || !strings.Contains(ta.stdout.String(), "2 sensitive commands") || ta.stderr.Len() != 0 {
+		t.Fatalf("code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+	if ta.run("-v", "motd"); !strings.Contains(ta.stderr.String(), "permission denied") {
+		t.Fatalf("--verbose hides the error: %q", ta.stderr)
+	}
+}

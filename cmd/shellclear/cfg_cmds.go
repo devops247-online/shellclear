@@ -127,8 +127,7 @@ func (a *App) cmdMotd(g *globals, args []string, w io.Writer, isTTY bool) int {
 	}
 	n, st, err := checker.Count(files)
 	if err != nil {
-		a.verbosef(g, "motd: %v", err)
-		return exitOK
+		a.verbosef(g, "motd: %v", err) // n still covers the other files
 	}
 	a.verbosef(g, "motd: %d files (cached %d, incremental %d, full %d) in %s",
 		len(files), st.Hits, st.Incremental, st.Full, time.Since(start).Round(time.Microsecond))
