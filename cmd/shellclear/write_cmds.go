@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -27,6 +28,9 @@ var errSecretsRemain = errors.New("some secrets could not be removed")
 // what it will change and writing. Plans beyond it (AI transcripts can add up
 // to gigabytes) are computed again right before writing.
 var keepPlanBytes = 256 << 20
+
+// maxSymlinks bounds how many links resolveMissing follows.
+const maxSymlinks = 40
 
 func (a *App) stateDir(g *globals) state.Dir {
 	return state.Dir{Root: config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)}
@@ -305,6 +309,16 @@ func (a *App) cmdPop(g *globals, args []string) (int, error) {
 	if popped == 0 {
 		fmt.Fprintln(a.Stdout, "No stash to pop.")
 	}
+	// Stashes of files that were not selected, so none is forgotten.
+	if stashes, err = a.stateDir(g).Stashes(); err != nil {
+		return exitError, err
+	}
+	if len(stashes) > 0 {
+		fmt.Fprintln(a.Stdout, "\nOther files still have a stash; bring one back with 'shellclear pop --file PATH':")
+		for _, s := range stashes {
+			fmt.Fprintf(a.Stdout, "  %s (%s)\n", displayPath(s.Meta.Source, a.Env.Home), s.Meta.Shell)
+		}
+	}
 	return exitOK, nil
 }
 
@@ -316,17 +330,13 @@ func withStashed(env history.Env, stashes []state.Stash) history.Env {
 		bySource[s.Meta.Source] = s.Path
 	}
 	stat, realpath := env.Stat, env.Realpath
-	// A missing file cannot be resolved, but its directory can.
+	if realpath == nil {
+		realpath = filepath.Abs
+	}
 	env.Realpath = func(p string) (string, error) {
-		if realpath == nil {
-			return p, nil
-		}
 		r, err := realpath(p)
 		if errors.Is(err, fs.ErrNotExist) {
-			var dir string
-			if dir, err = realpath(filepath.Dir(p)); err == nil {
-				r = filepath.Join(dir, filepath.Base(p))
-			}
+			return resolveMissing(p, realpath)
 		}
 		return r, err
 	}
@@ -335,14 +345,41 @@ func withStashed(env history.Env, stashes []state.Stash) history.Env {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return fi, err
 		}
-		if r, rerr := env.Realpath(p); rerr == nil {
-			if stash, ok := bySource[r]; ok {
-				return stat(stash)
-			}
+		r, rerr := env.Realpath(p)
+		if rerr != nil {
+			return nil, err
+		}
+		// Sources are stored as absolute paths.
+		if r, rerr = filepath.Abs(r); rerr != nil {
+			return nil, err
+		}
+		if stash, ok := bySource[r]; ok {
+			return stat(stash)
 		}
 		return nil, err
 	}
 	return env
+}
+
+// resolveMissing resolves the path of a file that does not exist: p may still
+// be a symlink to it, and its directory can be resolved.
+func resolveMissing(p string, realpath func(string) (string, error)) (string, error) {
+	for i := 0; i < maxSymlinks; i++ {
+		dir, err := realpath(filepath.Dir(p))
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(dir, filepath.Base(p))
+		target, err := os.Readlink(p)
+		if err != nil {
+			return p, nil // not a symlink: this is the missing file
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		p = target
+	}
+	return "", fmt.Errorf("%s: too many symlinks", p)
 }
 
 func (a *App) cmdRestore(g *globals, args []string) (int, error) {

@@ -256,3 +256,58 @@ func TestRestoreWarnsAboutIncompleteBackups(t *testing.T) {
 		t.Fatalf("prune: code %d, %q %q", code, ta.stdout, ta.stderr)
 	}
 }
+
+func TestPopDeletedHistoryRelativePath(t *testing.T) {
+	ta := newTestApp(t)
+	ta.write(t, "bash_history", "ls\n")
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(ta.home); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(wd) }()
+	if code := ta.run("stash", "--file", "bash_history"); code != exitOK {
+		t.Fatalf("stash: code %d, %s", code, ta.stderr)
+	}
+	_ = os.Remove("bash_history")
+	if code := ta.run("pop", "--file", "bash_history"); code != exitOK || ta.read(t, "bash_history") != "ls\n" {
+		t.Fatalf("pop: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+}
+
+func TestPopDeletedSymlinkTarget(t *testing.T) {
+	ta := newTestApp(t)
+	target := ta.write(t, "dotfiles/bash_history", "ls\n")
+	link := filepath.Join(ta.home, ".bash_history")
+	if err := os.Symlink(filepath.Join("dotfiles", "bash_history"), link); err != nil {
+		t.Fatal(err)
+	}
+	if code := ta.run("stash"); code != exitOK {
+		t.Fatalf("stash: code %d, %s", code, ta.stderr)
+	}
+	_ = os.Remove(target)
+	if code := ta.run("pop"); code != exitOK || !strings.Contains(ta.stdout.String(), "restored") {
+		t.Fatalf("pop: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+	if ta.read(t, "dotfiles/bash_history") != "ls\n" {
+		t.Fatal("target not recreated")
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("link was replaced: %v, %v", fi, err)
+	}
+}
+
+func TestPopNamesStashesItSkipped(t *testing.T) {
+	ta := newTestApp(t)
+	p := ta.write(t, "elsewhere/bash_history", "ls\n")
+	ta.run("stash", "--file", p)
+	if code := ta.run("pop"); code != exitOK || !strings.Contains(ta.stdout.String(), "~/elsewhere/bash_history") || !strings.Contains(ta.stdout.String(), "--file") {
+		t.Fatalf("code %d, %q", code, ta.stdout)
+	}
+	ta.run("pop", "--file", p)
+	if ta.run("pop"); ta.stdout.String() != "No stash to pop.\n" {
+		t.Fatalf("no stash left: %q", ta.stdout)
+	}
+}
