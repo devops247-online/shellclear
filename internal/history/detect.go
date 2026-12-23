@@ -98,37 +98,11 @@ func Detect(env Env, explicit []string, shell Shell) ([]File, error) {
 		return d.files, nil
 	}
 
-	if hf := env.Getenv("HISTFILE"); hf != "" {
-		hf = expandHome(hf, env.Home)
-		s, ok := ShellFromName(hf)
-		if !ok {
-			s, ok = shellFromBinary(env.Getenv("SHELL"))
-		}
-		if ok {
-			d.addIfExists(hf, s)
-		}
-	}
-
-	if env.GOOS != "windows" {
-		d.addIfExists(filepath.Join(env.Home, ".zsh_history"), Zsh)
-		d.addIfExists(filepath.Join(env.Home, ".histfile"), Zsh)
-		if env.Glob != nil {
-			matches, _ := env.Glob(filepath.Join(env.Home, ".zsh_sessions", "*.history"))
-			sort.Strings(matches)
-			for _, m := range matches {
-				d.addIfExists(m, Zsh)
-			}
-		}
-		d.addIfExists(filepath.Join(env.Home, ".bash_history"), Bash)
-
-		data := env.Getenv("XDG_DATA_HOME")
-		if data == "" {
-			data = filepath.Join(env.Home, ".local", "share")
-		}
-		d.addIfExists(filepath.Join(data, "fish", "fish_history"), Fish)
-		d.addIfExists(filepath.Join(env.Home, ".local", "share", "powershell", "PSReadLine", "ConsoleHost_history.txt"), PowerShell)
-	} else if appdata := env.Getenv("APPDATA"); appdata != "" {
-		d.addIfExists(filepath.Join(appdata, "Microsoft", "Windows", "PowerShell", "PSReadLine", "ConsoleHost_history.txt"), PowerShell)
+	d.addHistFile()
+	if env.GOOS == "windows" {
+		d.addWindows()
+	} else {
+		d.addUnix()
 	}
 	return d.files, nil
 }
@@ -138,6 +112,52 @@ type detector struct {
 	seen  map[string]bool
 	files []File
 	tool  string // set on files added from now on
+}
+
+// addHistFile adds $HISTFILE when its format can be told from its name or
+// from $SHELL.
+func (d *detector) addHistFile() {
+	hf := d.env.Getenv("HISTFILE")
+	if hf == "" {
+		return
+	}
+	hf = expandHome(hf, d.env.Home)
+	s, ok := ShellFromName(hf)
+	if !ok {
+		s, ok = shellFromBinary(d.env.Getenv("SHELL"))
+	}
+	if ok {
+		d.addIfExists(hf, s)
+	}
+}
+
+// addUnix adds the default history files of macOS, Linux and other Unixes.
+func (d *detector) addUnix() {
+	home := d.env.Home
+	d.addIfExists(filepath.Join(home, ".zsh_history"), Zsh)
+	d.addIfExists(filepath.Join(home, ".histfile"), Zsh)
+	if d.env.Glob != nil {
+		matches, _ := d.env.Glob(filepath.Join(home, ".zsh_sessions", "*.history"))
+		sort.Strings(matches)
+		for _, m := range matches {
+			d.addIfExists(m, Zsh)
+		}
+	}
+	d.addIfExists(filepath.Join(home, ".bash_history"), Bash)
+
+	data := d.env.Getenv("XDG_DATA_HOME")
+	if data == "" {
+		data = filepath.Join(home, ".local", "share")
+	}
+	d.addIfExists(filepath.Join(data, "fish", "fish_history"), Fish)
+	d.addIfExists(filepath.Join(home, ".local", "share", "powershell", "PSReadLine", "ConsoleHost_history.txt"), PowerShell)
+}
+
+// addWindows adds the default PowerShell history file.
+func (d *detector) addWindows() {
+	if appdata := d.env.Getenv("APPDATA"); appdata != "" {
+		d.addIfExists(filepath.Join(appdata, "Microsoft", "Windows", "PowerShell", "PSReadLine", "ConsoleHost_history.txt"), PowerShell)
+	}
 }
 
 func (d *detector) addExplicit(p string, shell Shell) error {
