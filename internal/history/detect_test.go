@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/devops247-online/shellclear/internal/safefile"
 )
 
 type fakeHome struct {
@@ -38,7 +40,7 @@ func (h *fakeHome) env(goos string) Env {
 		GOOS:     goos,
 		Getenv:   func(k string) string { return h.vars[k] },
 		Stat:     os.Stat,
-		Glob:     filepath.Glob,
+		Glob:     safefile.Glob,
 		Realpath: filepath.EvalSymlinks,
 	}
 }
@@ -257,5 +259,33 @@ func TestDetectAIConfigDirAndEmptyHome(t *testing.T) {
 	h.vars["CLAUDE_CONFIG_DIR"] = filepath.Join(h.home, "cfg/claude")
 	if got := paths(DetectAI(h.env("linux"))); !equalStrings(got, []string{p + "|json"}) {
 		t.Fatalf("DetectAI = %q", got)
+	}
+}
+
+// Characters that are special in glob patterns are plain text in paths: "[ab]"
+// must not match "a", and an unclosed "[" must not hide files.
+func TestDetectGlobCharsInHome(t *testing.T) {
+	for _, name := range []string{"me [work]", "me [work"} {
+		t.Run(name, func(t *testing.T) {
+			h := newFakeHome(t)
+			h.home = filepath.Join(h.home, name)
+			b := h.touch(".zsh_sessions/B.history")
+			a := h.touch(".zsh_sessions/A.history")
+			logs := h.touch(".gemini/tmp/abc/logs.json")
+			chat := h.touch(".gemini/tmp/abc/chats/session-1.json")
+			shell := h.touch(".gemini/tmp/abc/shell_history")
+
+			got, err := Detect(h.env("linux"), nil, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := paths(got); !equalStrings(p, []string{a + "|zsh", b + "|zsh"}) {
+				t.Errorf("Detect = %q", p)
+			}
+			want := []string{logs + "|json", chat + "|json", shell + "|bash"}
+			if p := paths(DetectAI(h.env("linux"))); !equalStrings(p, want) {
+				t.Errorf("DetectAI = %q, want %q", p, want)
+			}
+		})
 	}
 }

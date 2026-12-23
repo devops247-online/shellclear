@@ -1,6 +1,8 @@
 /bin/
 /dist/
 /tmp/
+/.repowise/
+/.vscode/
 /coverage.out
 *.test
 *.prof

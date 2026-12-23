@@ -51,18 +51,19 @@ func DetectAI(env Env) []File {
 	for _, g := range []struct{ tool, dir string }{{GeminiCLI, ".gemini"}, {QwenCode, ".qwen"}} {
 		d.tool = g.tool
 		tmp := filepath.Join(env.Home, g.dir, "tmp")
-		d.glob(filepath.Join(tmp, "*", "logs.json"), JSON)
-		d.glob(filepath.Join(tmp, "*", "chats", "*.json"), JSON)
-		d.glob(filepath.Join(tmp, "*", "shell_history"), Bash)
+		d.glob(JSON, tmp, "*", "logs.json")
+		d.glob(JSON, tmp, "*", "chats", "*.json")
+		d.glob(Bash, tmp, "*", "shell_history")
 	}
 	return d.files
 }
 
-func (d *detector) glob(pattern string, s Shell) {
+// glob adds the files below dir that match elems, sorted by path.
+func (d *detector) glob(s Shell, dir string, elems ...string) {
 	if d.env.Glob == nil {
 		return
 	}
-	matches, _ := d.env.Glob(pattern)
+	matches, _ := d.env.Glob(dir, elems...)
 	sort.Strings(matches)
 	for _, m := range matches {
 		d.addIfExists(m, s)

@@ -235,7 +235,7 @@ func (d Dir) IncompleteBackups() ([]Backup, error) {
 var backupNameRe = regexp.MustCompile(`\.\d{8}T\d{6}(-\d+)?\.bak$`)
 
 func (d Dir) listBackups() (out, incomplete []Backup, err error) {
-	paths, err := filepath.Glob(filepath.Join(d.Root, backupsDir, "*", "*"+backupExt))
+	paths, err := safefile.Glob(filepath.Join(d.Root, backupsDir), "*", "*"+backupExt)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -404,7 +404,7 @@ func (d Dir) CreateStash(f history.File, data []byte, now time.Time) (Stash, err
 
 // Stashes lists every stash.
 func (d Dir) Stashes() ([]Stash, error) {
-	paths, err := filepath.Glob(filepath.Join(d.Root, stashDir, "*", "*"+sidecarExt))
+	paths, err := safefile.Glob(filepath.Join(d.Root, stashDir), "*", "*"+sidecarExt)
 	if err != nil {
 		return nil, err
 	}

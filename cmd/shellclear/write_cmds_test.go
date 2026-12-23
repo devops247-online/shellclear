@@ -311,3 +311,49 @@ func TestPopNamesStashesItSkipped(t *testing.T) {
 		t.Fatalf("no stash left: %q", ta.stdout)
 	}
 }
+
+// A home directory with glob characters must not hide stashes and backups.
+func TestStashAndBackupsGlobCharsInHome(t *testing.T) {
+	for _, name := range []string{"me [work]", "me [work"} {
+		t.Run(name, func(t *testing.T) {
+			ta := newTestApp(t)
+			ta.home = filepath.Join(ta.home, name)
+			ta.Env.Home = ta.home
+			ta.withHistory(t)
+			before := ta.read(t, ".zsh_history")
+
+			if code := ta.run("stash"); code != exitOK {
+				t.Fatalf("stash: exit %d, %s", code, ta.stderr)
+			}
+			if err := os.Remove(filepath.Join(ta.home, ".zsh_history")); err != nil {
+				t.Fatal(err)
+			}
+			if code := ta.run("pop"); code != exitOK {
+				t.Fatalf("pop: exit %d, %s", code, ta.stderr)
+			}
+			if got := ta.read(t, ".zsh_history"); got != before {
+				t.Fatalf("after pop = %q, want %q", got, before)
+			}
+
+			if code := ta.run("clear", "--yes"); code != exitOK {
+				t.Fatalf("clear: exit %d, %s", code, ta.stderr)
+			}
+			if code := ta.run("restore"); code != exitOK || !strings.Contains(ta.stdout.String(), ".bak") {
+				t.Fatalf("restore: exit %d, %q %s", code, ta.stdout, ta.stderr)
+			}
+			if code := ta.run("restore", "--prune", "--keep", "0"); code != exitOK {
+				t.Fatalf("prune: exit %d, %s", code, ta.stderr)
+			}
+			left := 0
+			_ = filepath.WalkDir(filepath.Join(ta.home, ".shellclear", "backups"), func(p string, _ os.DirEntry, err error) error {
+				if err == nil && strings.HasSuffix(p, ".bak") {
+					left++
+				}
+				return nil
+			})
+			if left != 0 {
+				t.Fatalf("%d backups left after prune --keep 0", left)
+			}
+		})
+	}
+}
