@@ -62,22 +62,23 @@ type Stats struct {
 	Hits, Incremental, Full int
 }
 
+// result is the outcome of checking one file.
+type result struct {
+	n     int
+	how   method
+	entry *cacheEntry
+	err   error
+}
+
 // Count returns the number of commands with secrets across files. A file that
 // cannot be checked does not hide the others: the count covers the rest, and
 // the error joins every failure.
+//
+// Files are checked concurrently; the cache is only read while they run and
+// updated afterwards in file order, so the result does not depend on
+// scheduling. A path listed twice is checked once.
 func (c *Checker) Count(files []history.File) (int, Stats, error) {
-	var st Stats
 	cache := c.load()
-
-	// Files are checked concurrently; the cache is only read while they run
-	// and updated afterwards in file order, so the result does not depend on
-	// scheduling. A path listed twice is checked once.
-	type result struct {
-		n     int
-		how   method
-		entry *cacheEntry
-		err   error
-	}
 	first := map[string]int{}
 	var unique []int
 	for i, f := range files {
@@ -86,20 +87,53 @@ func (c *Checker) Count(files []history.File) (int, Stats, error) {
 			unique = append(unique, i)
 		}
 	}
+	results := c.checkAll(files, unique, cache)
+
+	var st Stats
+	total := 0
+	var errs []error
+	for i, f := range files {
+		r := results[first[f.RealPath]]
+		again := first[f.RealPath] != i
+		if r.err != nil {
+			if !again {
+				errs = append(errs, r.err)
+			}
+			continue
+		}
+		if again {
+			r.how = hit // the first listing already updated the cache
+		}
+		st.add(r.how)
+		if r.entry != nil && !again {
+			cache.Files[f.RealPath] = r.entry
+		}
+		total += r.n
+	}
+	dropped := cache.keepOnly(first)
+	if dropped || st.Incremental+st.Full > 0 {
+		c.save(cache)
+	}
+	return total, st, errors.Join(errs...)
+}
+
+// checkAll checks the files at the given indexes concurrently. The results
+// are indexed like files.
+func (c *Checker) checkAll(files []history.File, indexes []int, cache *cacheFile) []result {
 	results := make([]result, len(files))
 	mem := scan.NewBudget(scan.MaxInFlightBytes)
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for w := min(c.Scanner.Parallelism(), len(unique)); w > 0; w-- {
+	for w := min(c.Scanner.Parallelism(), len(indexes)); w > 0; w-- {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
 				k := int(next.Add(1) - 1)
-				if k >= len(unique) {
+				if k >= len(indexes) {
 					return
 				}
-				i := unique[k]
+				i := indexes[k]
 				var r result
 				r.n, r.how, r.entry, r.err = c.countFile(files[i], cache.Files[files[i].RealPath], mem)
 				results[i] = r
@@ -107,49 +141,31 @@ func (c *Checker) Count(files []history.File) (int, Stats, error) {
 		}()
 	}
 	wg.Wait()
+	return results
+}
 
-	changed := false
-	total := 0
-	var errs []error
-	seen := map[string]bool{}
-	for i, f := range files {
-		r := results[first[f.RealPath]]
-		if r.err != nil {
-			if !seen[f.RealPath] {
-				errs = append(errs, r.err)
-			}
-			seen[f.RealPath] = true
-			continue
-		}
-		if seen[f.RealPath] {
-			r.how = hit // the first listing already updated the cache
-		}
-		seen[f.RealPath] = true
-		switch r.how {
-		case hit:
-			st.Hits++
-		case incremental:
-			st.Incremental++
-			changed = true
-		default:
-			st.Full++
-			changed = true
-		}
-		if r.entry != nil && first[f.RealPath] == i {
-			cache.Files[f.RealPath] = r.entry
-		}
-		total += r.n
+func (s *Stats) add(how method) {
+	switch how {
+	case hit:
+		s.Hits++
+	case incremental:
+		s.Incremental++
+	default:
+		s.Full++
 	}
-	for p := range cache.Files {
-		if !seen[p] {
-			delete(cache.Files, p)
-			changed = true
+}
+
+// keepOnly drops the entries of files that are not in paths and reports
+// whether there were any.
+func (cf *cacheFile) keepOnly(paths map[string]int) bool {
+	dropped := false
+	for p := range cf.Files {
+		if _, ok := paths[p]; !ok {
+			delete(cf.Files, p)
+			dropped = true
 		}
 	}
-	if changed {
-		c.save(cache)
-	}
-	return total, st, errors.Join(errs...)
+	return dropped
 }
 
 type method int
