@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual run for when GitHub misses a push: "Cut release" needs a green CI
+  # run for the exact commit.
+  workflow_dispatch:
 
 permissions:
   contents: read
