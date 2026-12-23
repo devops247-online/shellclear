@@ -138,3 +138,19 @@ func TestEmptyConfig(t *testing.T) {
 		t.Fatalf("got %+v, %v", cfg, err)
 	}
 }
+
+func TestLoadGlobCharsInDir(t *testing.T) {
+	for _, name := range []string{"cfg [work]", "cfg [work"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			write(t, filepath.Join(dir, RulesDir, "a.yaml"), "- {id: mine, name: Mine, test: 'aaaa'}\n")
+			cfg, err := Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.CustomRules) != 1 {
+				t.Fatalf("custom rules = %v, want the file in %s", cfg.CustomRules, dir)
+			}
+		})
+	}
+}

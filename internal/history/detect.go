@@ -6,8 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
+
+	"github.com/devops247-online/shellclear/internal/safefile"
 )
 
 // File is a history file found on disk.
@@ -25,7 +26,7 @@ type Env struct {
 	GOOS     string
 	Getenv   func(string) string
 	Stat     func(string) (fs.FileInfo, error)
-	Glob     func(string) ([]string, error)
+	Glob     func(dir string, elems ...string) ([]string, error) // see safefile.Glob
 	Realpath func(string) (string, error)
 	WalkDir  func(string, fs.WalkDirFunc) error // nil means filepath.WalkDir
 }
@@ -41,7 +42,7 @@ func OSEnv() (Env, error) {
 		GOOS:     runtime.GOOS,
 		Getenv:   os.Getenv,
 		Stat:     os.Stat,
-		Glob:     filepath.Glob,
+		Glob:     safefile.Glob,
 		Realpath: filepath.EvalSymlinks,
 		WalkDir:  filepath.WalkDir,
 	}, nil
@@ -136,13 +137,7 @@ func (d *detector) addUnix() {
 	home := d.env.Home
 	d.addIfExists(filepath.Join(home, ".zsh_history"), Zsh)
 	d.addIfExists(filepath.Join(home, ".histfile"), Zsh)
-	if d.env.Glob != nil {
-		matches, _ := d.env.Glob(filepath.Join(home, ".zsh_sessions", "*.history"))
-		sort.Strings(matches)
-		for _, m := range matches {
-			d.addIfExists(m, Zsh)
-		}
-	}
+	d.glob(Zsh, filepath.Join(home, ".zsh_sessions"), "*.history")
 	d.addIfExists(filepath.Join(home, ".bash_history"), Bash)
 
 	data := d.env.Getenv("XDG_DATA_HOME")

@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/devops247-online/shellclear/internal/rules"
+	"github.com/devops247-online/shellclear/internal/safefile"
 )
 
 // File and directory names inside the config directory.
@@ -81,7 +82,7 @@ func Load(dir string) (*Config, error) {
 		}
 	}
 
-	files, err := filepath.Glob(filepath.Join(dir, RulesDir, rulesGlob))
+	files, err := safefile.Glob(filepath.Join(dir, RulesDir), rulesGlob)
 	if err != nil {
 		return nil, err
 	}

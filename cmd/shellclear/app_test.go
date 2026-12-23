@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devops247-online/shellclear/internal/history"
+	"github.com/devops247-online/shellclear/internal/safefile"
 )
 
 var fixtureSecrets = []string{
@@ -39,7 +40,7 @@ func newTestApp(t testing.TB) *testApp {
 			Home: home, GOOS: "linux",
 			Getenv:   func(k string) string { return ta.vars[k] },
 			Stat:     os.Stat,
-			Glob:     filepath.Glob,
+			Glob:     safefile.Glob,
 			Realpath: filepath.EvalSymlinks,
 		},
 		Location: time.UTC,
