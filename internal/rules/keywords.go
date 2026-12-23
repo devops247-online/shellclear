@@ -40,7 +40,20 @@ const maxKeywordStates = 1 << 16
 // lower-case ASCII. It returns nil when the automaton would be too large.
 func newKeywordMatcher(keywords []string) *keywordMatcher {
 	m := &keywordMatcher{lens: make([]int, len(keywords))}
-	// Alphabet: one class per distinct byte used by any keyword.
+	for i, k := range keywords {
+		m.lens[i] = len(k)
+	}
+	m.buildAlphabet(keywords)
+	nodes := m.buildTrie(keywords)
+	if nodes == nil {
+		return nil
+	}
+	m.compile(nodes, m.linkTrie(nodes))
+	return m
+}
+
+// buildAlphabet gives every distinct byte used by any keyword its own class.
+func (m *keywordMatcher) buildAlphabet(keywords []string) {
 	for _, k := range keywords {
 		for i := 0; i < len(k); i++ {
 			if m.class[k[i]] == 0 {
@@ -53,16 +66,20 @@ func newKeywordMatcher(keywords []string) *keywordMatcher {
 	for c := 'A'; c <= 'Z'; c++ {
 		m.class[c] = m.class[c+'a'-'A']
 	}
+}
 
-	// Trie.
-	type node struct {
-		next map[uint32]int
-		fail int
-		out  []int32
-	}
-	nodes := []node{{next: map[uint32]int{}}}
+// trieNode is a state of the automaton while it is being built.
+type trieNode struct {
+	next map[uint32]int
+	fail int
+	out  []int32
+}
+
+// buildTrie returns the keyword trie, root first, or nil when it would have
+// more than maxKeywordStates nodes.
+func (m *keywordMatcher) buildTrie(keywords []string) []trieNode {
+	nodes := []trieNode{{next: map[uint32]int{}}}
 	for i, k := range keywords {
-		m.lens[i] = len(k)
 		s := 0
 		for j := 0; j < len(k); j++ {
 			c := m.class[k[j]]
@@ -72,19 +89,22 @@ func newKeywordMatcher(keywords []string) *keywordMatcher {
 				if t >= maxKeywordStates {
 					return nil
 				}
-				nodes = append(nodes, node{next: map[uint32]int{}})
+				nodes = append(nodes, trieNode{next: map[uint32]int{}})
 				nodes[s].next[c] = t
 			}
 			s = t
 		}
 		nodes[s].out = append(nodes[s].out, int32(i))
 	}
+	return nodes
+}
 
-	// Breadth-first: failure links, inherited outputs and the full DFA,
-	// first in plain state numbers.
-	n := len(nodes)
-	next := make([]int, n*m.nclass)
-	queue := make([]int, 0, n)
+// linkTrie walks the trie breadth-first, setting failure links and inherited
+// outputs in nodes. It returns the full DFA in plain state numbers:
+// next[s*nclass+c] is the state after s on class c.
+func (m *keywordMatcher) linkTrie(nodes []trieNode) []int {
+	next := make([]int, len(nodes)*m.nclass)
+	queue := make([]int, 0, len(nodes))
 	for c := 0; c < m.nclass; c++ {
 		if t, ok := nodes[0].next[uint32(c)]; ok {
 			next[c] = t
@@ -105,9 +125,14 @@ func newKeywordMatcher(keywords []string) *keywordMatcher {
 			}
 		}
 	}
+	return next
+}
 
-	// Renumber: states without output first (the root keeps 0), then the
-	// states that end a keyword.
+// compile fills the matcher's tables from the linked trie. It renumbers the
+// states: those without output first (the root keeps 0), then those that end
+// a keyword.
+func (m *keywordMatcher) compile(nodes []trieNode, next []int) {
+	n := len(nodes)
 	order := make([]int, 0, n)
 	for s := 0; s < n; s++ {
 		if len(nodes[s].out) == 0 {
@@ -134,7 +159,6 @@ func newKeywordMatcher(keywords []string) *keywordMatcher {
 		m.out = append(m.out, nodes[s].out...)
 	}
 	m.outIdx[n] = int32(len(m.out))
-	return m
 }
 
 // scan appends every keyword occurrence in text to hits, ordered by end
