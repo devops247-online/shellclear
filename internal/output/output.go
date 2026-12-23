@@ -91,22 +91,42 @@ func ExcerptAround(s, marker string) string {
 }
 
 // maskSpans masks every match and returns where the masks are in the result.
+// A matched secret can appear again where no rule applies, as in
+// "TOKEN=x; echo x", so the text between matches is masked too.
 func maskSpans(cmd string, ms []rules.Match) (string, [][2]int) {
 	var b strings.Builder
 	var spans [][2]int
+	rest := secretReplacer(ms)
 	prev := 0
 	for _, m := range ms {
 		if m.Start < prev || m.End > len(cmd) {
 			continue
 		}
-		b.WriteString(cmd[prev:m.Start])
+		b.WriteString(rest.Replace(cmd[prev:m.Start]))
 		start := b.Len()
 		b.WriteString(MaskSecret(m.Secret))
 		spans = append(spans, [2]int{start, b.Len()})
 		prev = m.End
 	}
-	b.WriteString(cmd[prev:])
+	b.WriteString(rest.Replace(cmd[prev:]))
 	return b.String(), spans
+}
+
+// secretReplacer masks every occurrence of the matched secrets. Longer
+// secrets take precedence, so one that starts with another is masked whole.
+func secretReplacer(ms []rules.Match) *strings.Replacer {
+	var secrets []string
+	for _, m := range ms {
+		if m.Secret != "" {
+			secrets = append(secrets, m.Secret)
+		}
+	}
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	pairs := make([]string, 0, 2*len(secrets))
+	for _, s := range secrets {
+		pairs = append(pairs, s, MaskSecret(s))
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // Excerpt limits, in bytes.

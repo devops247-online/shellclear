@@ -62,7 +62,9 @@ type Stats struct {
 	Hits, Incremental, Full int
 }
 
-// Count returns the number of commands with secrets across files.
+// Count returns the number of commands with secrets across files. A file that
+// cannot be checked does not hide the others: the count covers the rest, and
+// the error joins every failure.
 func (c *Checker) Count(files []history.File) (int, Stats, error) {
 	var st Stats
 	cache := c.load()
@@ -87,8 +89,6 @@ func (c *Checker) Count(files []history.File) (int, Stats, error) {
 	results := make([]result, len(files))
 	mem := scan.NewBudget(scan.MaxInFlightBytes)
 	var next atomic.Int64
-	var failed atomic.Int64 // first failing position in unique; later ones are skipped
-	failed.Store(int64(len(unique)))
 	var wg sync.WaitGroup
 	for w := min(c.Scanner.Parallelism(), len(unique)); w > 0; w-- {
 		wg.Add(1)
@@ -96,19 +96,13 @@ func (c *Checker) Count(files []history.File) (int, Stats, error) {
 			defer wg.Done()
 			for {
 				k := int(next.Add(1) - 1)
-				if k >= len(unique) || int64(k) > failed.Load() {
+				if k >= len(unique) {
 					return
 				}
 				i := unique[k]
 				var r result
 				r.n, r.how, r.entry, r.err = c.countFile(files[i], cache.Files[files[i].RealPath], mem)
 				results[i] = r
-				for r.err != nil {
-					cur := failed.Load()
-					if int64(k) >= cur || failed.CompareAndSwap(cur, int64(k)) {
-						break
-					}
-				}
 			}
 		}()
 	}
@@ -116,16 +110,21 @@ func (c *Checker) Count(files []history.File) (int, Stats, error) {
 
 	changed := false
 	total := 0
+	var errs []error
 	seen := map[string]bool{}
 	for i, f := range files {
 		r := results[first[f.RealPath]]
+		if r.err != nil {
+			if !seen[f.RealPath] {
+				errs = append(errs, r.err)
+			}
+			seen[f.RealPath] = true
+			continue
+		}
 		if seen[f.RealPath] {
 			r.how = hit // the first listing already updated the cache
 		}
 		seen[f.RealPath] = true
-		if r.err != nil {
-			return 0, st, r.err
-		}
 		switch r.how {
 		case hit:
 			st.Hits++
@@ -150,7 +149,7 @@ func (c *Checker) Count(files []history.File) (int, Stats, error) {
 	if changed {
 		c.save(cache)
 	}
-	return total, st, nil
+	return total, st, errors.Join(errs...)
 }
 
 type method int

@@ -291,3 +291,33 @@ func TestKind(t *testing.T) {
 		t.Fatal("Kind")
 	}
 }
+
+func TestMaskCommandMasksRepeatedSecret(t *testing.T) {
+	// The rule matches only the assignment; the same value appears again on
+	// both sides of it, once inside a longer word.
+	s := "Zk3vQ9pLw7RtY2mN8xBd"
+	cmd := "echo " + s + "; API_TOKEN=" + s + " run --url=http://h/" + s + "/x"
+	start := strings.Index(cmd, "API_TOKEN=") + len("API_TOKEN=")
+	ms := []rules.Match{{Start: start, End: start + len(s), Secret: s}}
+	want := "echo Zk3v****8xBd; API_TOKEN=Zk3v****8xBd run --url=http://h/Zk3v****8xBd/x"
+	if got := MaskCommand(cmd, ms); got != want {
+		t.Errorf("MaskCommand = %q, want %q", got, want)
+	}
+	if got := MaskExcerpt(cmd+strings.Repeat(" pad", 100)+" "+s, ms); strings.Contains(got, s) {
+		t.Errorf("MaskExcerpt leaks: %q", got)
+	}
+}
+
+func TestMaskCommandMasksLongestSecretFirst(t *testing.T) {
+	// One secret is a prefix of the other: masking the short one first would
+	// leave the rest of the long one readable.
+	short, long := "hunter2", "hunter2-and-the-rest"
+	cmd := "a=" + short + " b=" + long + " echo " + long
+	ms := []rules.Match{
+		{Start: 2, End: 2 + len(short), Secret: short},
+		{Start: 5 + len(short), End: 5 + len(short) + len(long), Secret: long},
+	}
+	if got, want := MaskCommand(cmd, ms), "a=**** b=hunt****rest echo hunt****rest"; got != want {
+		t.Fatalf("MaskCommand = %q, want %q", got, want)
+	}
+}

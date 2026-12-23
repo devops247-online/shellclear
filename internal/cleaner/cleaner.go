@@ -161,6 +161,17 @@ func maskEntry(codec history.Codec, e history.Entry, f scan.Finding) ([]byte, st
 	return raw, after[0].Command, nil
 }
 
+// resolve returns the absolute path of the file behind path. It is recorded
+// as the source of backups and stashes, so it must not depend on the current
+// directory.
+func resolve(path string) (string, error) {
+	r, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(r)
+}
+
 // Outcome reports what Apply did.
 type Outcome struct {
 	Written     bool
@@ -184,7 +195,7 @@ func (c *Cleaner) Apply(p *Plan) (Outcome, error) {
 	if bytes.Equal(p.New, p.Orig) {
 		return out, nil
 	}
-	target, err := filepath.EvalSymlinks(p.File.Path)
+	target, err := resolve(p.File.Path)
 	if err != nil {
 		return out, err
 	}

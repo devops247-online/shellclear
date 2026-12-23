@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/devops247-online/shellclear/internal/history"
@@ -43,7 +42,7 @@ func (o *Ops) locked(f history.File, fn func(target string, fh *os.File) error) 
 		return err
 	}
 	defer unlockState()
-	target, err := filepath.EvalSymlinks(f.Path)
+	target, err := resolve(f.Path)
 	if errors.Is(err, fs.ErrNotExist) {
 		target = f.RealPath
 	} else if err != nil {

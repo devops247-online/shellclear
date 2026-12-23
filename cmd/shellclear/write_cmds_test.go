@@ -189,3 +189,125 @@ func TestRestoreCLI(t *testing.T) {
 		t.Fatalf("prune from config: code %d, %q %q", code, ta.stdout, ta.stderr)
 	}
 }
+
+func TestPopRecreatesDeletedHistory(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		ta := newTestApp(t)
+		ta.withHistory(t)
+		orig := ta.read(t, ".bash_history")
+		p := filepath.Join(ta.home, ".bash_history")
+		if code := ta.run("stash"); code != exitOK {
+			t.Fatalf("stash: code %d, %s", code, ta.stderr)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"pop"}
+		if explicit {
+			args = append(args, "--file", p)
+		}
+		if code := ta.run(args...); code != exitOK || !strings.Contains(ta.stdout.String(), "~/.bash_history: restored") {
+			t.Fatalf("%v: code %d, %q %q", args, code, ta.stdout, ta.stderr)
+		}
+		if got := ta.read(t, ".bash_history"); got != orig {
+			t.Fatalf("%v: history = %q", args, got)
+		}
+	}
+}
+
+func TestPopDeletedHistoryBehindSymlinkedDir(t *testing.T) {
+	ta := newTestApp(t)
+	ta.write(t, "real/bash_history", "ls\n")
+	if err := os.Symlink(filepath.Join(ta.home, "real"), filepath.Join(ta.home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(ta.home, "link", "bash_history")
+	if code := ta.run("stash", "--file", p); code != exitOK {
+		t.Fatalf("stash: code %d, %s", code, ta.stderr)
+	}
+	_ = os.Remove(p)
+	if code := ta.run("pop", "--file", p); code != exitOK || ta.read(t, "real/bash_history") != "ls\n" {
+		t.Fatalf("pop: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+}
+
+func TestPopMissingFileWithoutStash(t *testing.T) {
+	ta := newTestApp(t)
+	if code := ta.run("pop", "--file", filepath.Join(ta.home, ".bash_history")); code != exitError {
+		t.Fatalf("code %d, %q", code, ta.stdout)
+	}
+}
+
+func TestRestoreWarnsAboutIncompleteBackups(t *testing.T) {
+	ta := newTestApp(t)
+	ta.withHistory(t)
+	ta.run("clear", "--yes")
+	metas, _ := filepath.Glob(filepath.Join(ta.home, ".shellclear", "backups", "zsh", ".*.json"))
+	if len(metas) != 1 {
+		t.Fatalf("sidecars: %v", metas)
+	}
+	_ = os.Remove(metas[0])
+	for _, args := range [][]string{{"restore"}, {"restore", "--prune", "--keep", "5"}} {
+		if code := ta.run(args...); code != exitOK || !strings.Contains(ta.stderr.String(), "1 incomplete backup") {
+			t.Fatalf("%v: code %d, stderr %q", args, code, ta.stderr)
+		}
+	}
+	if code := ta.run("restore", "--prune", "--keep", "0"); code != exitOK || !strings.Contains(ta.stdout.String(), "Deleted 2 backups") || ta.stderr.Len() != 0 {
+		t.Fatalf("prune: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+}
+
+func TestPopDeletedHistoryRelativePath(t *testing.T) {
+	ta := newTestApp(t)
+	ta.write(t, "bash_history", "ls\n")
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(ta.home); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(wd) }()
+	if code := ta.run("stash", "--file", "bash_history"); code != exitOK {
+		t.Fatalf("stash: code %d, %s", code, ta.stderr)
+	}
+	_ = os.Remove("bash_history")
+	if code := ta.run("pop", "--file", "bash_history"); code != exitOK || ta.read(t, "bash_history") != "ls\n" {
+		t.Fatalf("pop: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+}
+
+func TestPopDeletedSymlinkTarget(t *testing.T) {
+	ta := newTestApp(t)
+	target := ta.write(t, "dotfiles/bash_history", "ls\n")
+	link := filepath.Join(ta.home, ".bash_history")
+	if err := os.Symlink(filepath.Join("dotfiles", "bash_history"), link); err != nil {
+		t.Fatal(err)
+	}
+	if code := ta.run("stash"); code != exitOK {
+		t.Fatalf("stash: code %d, %s", code, ta.stderr)
+	}
+	_ = os.Remove(target)
+	if code := ta.run("pop"); code != exitOK || !strings.Contains(ta.stdout.String(), "restored") {
+		t.Fatalf("pop: code %d, %q %q", code, ta.stdout, ta.stderr)
+	}
+	if ta.read(t, "dotfiles/bash_history") != "ls\n" {
+		t.Fatal("target not recreated")
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("link was replaced: %v, %v", fi, err)
+	}
+}
+
+func TestPopNamesStashesItSkipped(t *testing.T) {
+	ta := newTestApp(t)
+	p := ta.write(t, "elsewhere/bash_history", "ls\n")
+	ta.run("stash", "--file", p)
+	if code := ta.run("pop"); code != exitOK || !strings.Contains(ta.stdout.String(), "~/elsewhere/bash_history") || !strings.Contains(ta.stdout.String(), "--file") {
+		t.Fatalf("code %d, %q", code, ta.stdout)
+	}
+	ta.run("pop", "--file", p)
+	if ta.run("pop"); ta.stdout.String() != "No stash to pop.\n" {
+		t.Fatalf("no stash left: %q", ta.stdout)
+	}
+}

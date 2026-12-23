@@ -5,6 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +28,9 @@ var errSecretsRemain = errors.New("some secrets could not be removed")
 // what it will change and writing. Plans beyond it (AI transcripts can add up
 // to gigabytes) are computed again right before writing.
 var keepPlanBytes = 256 << 20
+
+// maxSymlinks bounds how many links resolveMissing follows.
+const maxSymlinks = 40
 
 func (a *App) stateDir(g *globals) state.Dir {
 	return state.Dir{Root: config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)}
@@ -272,7 +278,13 @@ func (a *App) cmdPop(g *globals, args []string) (int, error) {
 	if g.ai {
 		return exitError, usageError{"pop: --ai is not supported"}
 	}
-	files, err := a.detect(g)
+	stashes, err := a.stateDir(g).Stashes()
+	if err != nil {
+		return exitError, err
+	}
+	withStash := *a
+	withStash.Env = withStashed(a.Env, stashes)
+	files, err := withStash.detect(g)
 	if err != nil {
 		return exitError, err
 	}
@@ -297,7 +309,77 @@ func (a *App) cmdPop(g *globals, args []string) (int, error) {
 	if popped == 0 {
 		fmt.Fprintln(a.Stdout, "No stash to pop.")
 	}
+	// Stashes of files that were not selected, so none is forgotten.
+	if stashes, err = a.stateDir(g).Stashes(); err != nil {
+		return exitError, err
+	}
+	if len(stashes) > 0 {
+		fmt.Fprintln(a.Stdout, "\nOther files still have a stash; bring one back with 'shellclear pop --file PATH':")
+		for _, s := range stashes {
+			fmt.Fprintf(a.Stdout, "  %s (%s)\n", displayPath(s.Meta.Source, a.Env.Home), s.Meta.Shell)
+		}
+	}
 	return exitOK, nil
+}
+
+// withStashed returns env in which a history file that was deleted after it
+// was stashed still exists, so that detection finds it and pop recreates it.
+func withStashed(env history.Env, stashes []state.Stash) history.Env {
+	bySource := make(map[string]string, len(stashes))
+	for _, s := range stashes {
+		bySource[s.Meta.Source] = s.Path
+	}
+	stat, realpath := env.Stat, env.Realpath
+	if realpath == nil {
+		realpath = filepath.Abs
+	}
+	env.Realpath = func(p string) (string, error) {
+		r, err := realpath(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return resolveMissing(p, realpath)
+		}
+		return r, err
+	}
+	env.Stat = func(p string) (fs.FileInfo, error) {
+		fi, err := stat(p)
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fi, err
+		}
+		r, rerr := env.Realpath(p)
+		if rerr != nil {
+			return nil, err
+		}
+		// Sources are stored as absolute paths.
+		if r, rerr = filepath.Abs(r); rerr != nil {
+			return nil, err
+		}
+		if stash, ok := bySource[r]; ok {
+			return stat(stash)
+		}
+		return nil, err
+	}
+	return env
+}
+
+// resolveMissing resolves the path of a file that does not exist: p may still
+// be a symlink to it, and its directory can be resolved.
+func resolveMissing(p string, realpath func(string) (string, error)) (string, error) {
+	for i := 0; i < maxSymlinks; i++ {
+		dir, err := realpath(filepath.Dir(p))
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(dir, filepath.Base(p))
+		target, err := os.Readlink(p)
+		if err != nil {
+			return p, nil // not a symlink: this is the missing file
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		p = target
+	}
+	return "", fmt.Errorf("%s: too many symlinks", p)
 }
 
 func (a *App) cmdRestore(g *globals, args []string) (int, error) {
@@ -342,12 +424,15 @@ func (a *App) cmdRestore(g *globals, args []string) (int, error) {
 			return exitError, err
 		}
 		fmt.Fprintf(a.Stdout, "Deleted %d %s.\n", len(removed), pluralize(len(removed), "backup", "backups"))
-		return exitOK, nil
+		return exitOK, a.warnIncompleteBackups(st)
 	}
 
 	if name == "" {
 		list, err := st.Backups()
 		if err != nil {
+			return exitError, err
+		}
+		if err := a.warnIncompleteBackups(st); err != nil {
 			return exitError, err
 		}
 		if len(list) == 0 {
@@ -377,6 +462,21 @@ func (a *App) cmdRestore(g *globals, args []string) (int, error) {
 	}
 	fmt.Fprintf(a.Stdout, "  %s\n", restartHints[string(b.Meta.Shell)])
 	return exitOK, nil
+}
+
+// warnIncompleteBackups tells the user about backups that restore cannot use
+// but that may still contain secrets.
+func (a *App) warnIncompleteBackups(st state.Dir) error {
+	incomplete, err := st.IncompleteBackups()
+	if err != nil || len(incomplete) == 0 {
+		return err
+	}
+	fmt.Fprintf(a.Stderr, "shellclear: warning: %d incomplete %s without valid metadata may contain secrets; 'shellclear restore --prune --keep 0' deletes them with all other backups\n",
+		len(incomplete), pluralize(len(incomplete), "backup", "backups"))
+	for _, b := range incomplete {
+		fmt.Fprintf(a.Stderr, "  %s\n", displayPath(b.Path, a.Env.Home))
+	}
+	return nil
 }
 
 // expectsValue reports whether the last collected flag needs a value, so the
