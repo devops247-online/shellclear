@@ -112,27 +112,9 @@ func (a *App) cmdClear(g *globals, args []string) (int, error) {
 		Mode:    mode, State: a.stateDir(g), Backup: !noBackup, Now: a.Now,
 	}
 
-	// Each file is reported as soon as it is planned. Its plan is kept for
-	// writing while it fits in keepPlanBytes; otherwise only the file is.
-	var plans []*cleaner.Plan
-	total, kept := 0, 0
-	home := a.Env.Home
-	for _, f := range files {
-		p, err := cl.Plan(f)
-		if err != nil {
-			return exitError, err
-		}
-		if len(p.Changes) == 0 && len(p.Skipped) == 0 {
-			continue
-		}
-		total += len(p.Changes)
-		a.reportPlan(p, mode, verb, dryRun)
-		if size := len(p.Orig) + len(p.New); kept+size <= keepPlanBytes {
-			kept += size
-			plans = append(plans, p)
-		} else {
-			plans = append(plans, &cleaner.Plan{File: p.File})
-		}
+	plans, total, err := a.planClear(cl, files, verb, dryRun)
+	if err != nil {
+		return exitError, err
 	}
 	if len(plans) == 0 {
 		fmt.Fprintf(a.Stdout, "No secrets found in %d history %s.\n", len(files), pluralize(len(files), "file", "files"))
@@ -156,34 +138,10 @@ func (a *App) cmdClear(g *globals, args []string) (int, error) {
 		}
 	}
 
-	touched := map[string]bool{}
-	remaining := 0
 	defer a.invalidateCache(g)
-	for _, p := range plans {
-		if p.Orig == nil {
-			if p, err = cl.Plan(p.File); err != nil {
-				return exitError, err
-			}
-		}
-		out, err := cl.Apply(p)
-		if err != nil {
-			return exitError, fmt.Errorf("%s: %w", displayPath(p.File.Path, home), err)
-		}
-		n := len(p.Changes) + len(out.TailChanges)
-		remaining += len(p.Skipped) + len(out.TailSkipped)
-		if !out.Written {
-			continue
-		}
-		touched[output.Kind(p.File)] = true
-		past := map[cleaner.Mode]string{cleaner.Mask: "masked", cleaner.Remove: "removed"}[mode]
-		fmt.Fprintf(a.Stdout, "%s: %s %d %s", displayPath(p.File.Path, home), past, n, pluralize(n, "command", "commands"))
-		if len(out.TailChanges) > 0 {
-			fmt.Fprintf(a.Stdout, " (%d appended while running)", len(out.TailChanges))
-		}
-		fmt.Fprintln(a.Stdout)
-		if out.Backup != nil {
-			fmt.Fprintf(a.Stdout, "  backup: %s\n", out.Backup.Name)
-		}
+	touched, remaining, err := a.applyClear(cl, plans)
+	if err != nil {
+		return exitError, err
 	}
 	if len(touched) > 0 {
 		fmt.Fprintln(a.Stdout, "\nRunning shells keep the old history in memory and may write it back:")
@@ -198,6 +156,72 @@ func (a *App) cmdClear(g *globals, args []string) (int, error) {
 		return exitFindings, errSecretsRemain
 	}
 	return exitOK, nil
+}
+
+// planClear plans and reports every file, and returns the plans that have
+// something to report with the number of commands they change. Each file is
+// reported as soon as it is planned. Its plan is kept for writing while it
+// fits in keepPlanBytes; otherwise only the file is.
+func (a *App) planClear(cl *cleaner.Cleaner, files []history.File, verb string, dryRun bool) ([]*cleaner.Plan, int, error) {
+	var plans []*cleaner.Plan
+	total, kept := 0, 0
+	for _, f := range files {
+		p, err := cl.Plan(f)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(p.Changes) == 0 && len(p.Skipped) == 0 {
+			continue
+		}
+		total += len(p.Changes)
+		a.reportPlan(p, cl.Mode, verb, dryRun)
+		if size := len(p.Orig) + len(p.New); kept+size <= keepPlanBytes {
+			kept += size
+			plans = append(plans, p)
+		} else {
+			plans = append(plans, &cleaner.Plan{File: p.File})
+		}
+	}
+	return plans, total, nil
+}
+
+// applyClear writes the plans and reports each written file. It returns the
+// kinds of the written files and the number of commands left with secrets.
+func (a *App) applyClear(cl *cleaner.Cleaner, plans []*cleaner.Plan) (map[string]bool, int, error) {
+	touched := map[string]bool{}
+	remaining := 0
+	for _, p := range plans {
+		if p.Orig == nil {
+			var err error
+			if p, err = cl.Plan(p.File); err != nil {
+				return nil, 0, err
+			}
+		}
+		out, err := cl.Apply(p)
+		if err != nil {
+			return nil, 0, fmt.Errorf("%s: %w", displayPath(p.File.Path, a.Env.Home), err)
+		}
+		remaining += len(p.Skipped) + len(out.TailSkipped)
+		if out.Written {
+			touched[output.Kind(p.File)] = true
+			a.reportApplied(p, out, cl.Mode)
+		}
+	}
+	return touched, remaining, nil
+}
+
+// reportApplied prints what clear changed in one file.
+func (a *App) reportApplied(p *cleaner.Plan, out cleaner.Outcome, mode cleaner.Mode) {
+	n := len(p.Changes) + len(out.TailChanges)
+	past := map[cleaner.Mode]string{cleaner.Mask: "masked", cleaner.Remove: "removed"}[mode]
+	fmt.Fprintf(a.Stdout, "%s: %s %d %s", displayPath(p.File.Path, a.Env.Home), past, n, pluralize(n, "command", "commands"))
+	if len(out.TailChanges) > 0 {
+		fmt.Fprintf(a.Stdout, " (%d appended while running)", len(out.TailChanges))
+	}
+	fmt.Fprintln(a.Stdout)
+	if out.Backup != nil {
+		fmt.Fprintf(a.Stdout, "  backup: %s\n", out.Backup.Name)
+	}
 }
 
 // reportPlan prints what clear will change in one file.
