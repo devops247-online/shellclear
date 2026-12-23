@@ -81,61 +81,78 @@ func Init(dir, home string, importLegacy bool) (InitResult, error) {
 	if err := safefile.MkdirPrivate(filepath.Join(dir, RulesDir)); err != nil {
 		return res, err
 	}
-	create := func(path string, data []byte) error {
-		err := safefile.WriteNew(path, data, 0o600)
-		switch {
-		case err == nil:
-			res.Created = append(res.Created, path)
-		case errors.Is(err, fs.ErrExist):
-			res.Existing = append(res.Existing, path)
-		default:
-			return err
-		}
-		return nil
-	}
 
 	var ignores []string
 	if importLegacy {
-		legacy := LegacyDir(home)
-		if b, err := os.ReadFile(filepath.Join(legacy, LegacyPatterns)); err == nil {
-			if _, err := loadRulesBytes(b, filepath.Join(legacy, LegacyPatterns)); err != nil {
-				return res, err
-			}
-			dst := filepath.Join(dir, RulesDir, legacyRules)
-			before := len(res.Created)
-			if err := create(dst, b); err != nil {
-				return res, err
-			}
-			if len(res.Created) > before {
-				res.Imported = append(res.Imported, filepath.Join(legacy, LegacyPatterns))
-			}
+		var err error
+		if ignores, err = res.importLegacy(dir, LegacyDir(home)); err != nil {
+			return res, err
 		}
-		if b, err := os.ReadFile(filepath.Join(legacy, LegacyIgnores)); err == nil {
-			if err := yaml.Unmarshal(b, &ignores); err != nil {
-				return res, fmt.Errorf("%s: %w", filepath.Join(legacy, LegacyIgnores), err)
-			}
-			res.Imported = append(res.Imported, filepath.Join(legacy, LegacyIgnores))
+	}
+	if err := res.writeConfig(filepath.Join(dir, FileName), ignores); err != nil {
+		return res, err
+	}
+	return res, res.create(filepath.Join(dir, RulesDir, exampleRules), []byte(rulesTemplate))
+}
+
+// create writes a new file and records it as created, or as existing when it
+// is already there.
+func (res *InitResult) create(path string, data []byte) error {
+	err := safefile.WriteNew(path, data, 0o600)
+	switch {
+	case err == nil:
+		res.Created = append(res.Created, path)
+	case errors.Is(err, fs.ErrExist):
+		res.Existing = append(res.Existing, path)
+	default:
+		return err
+	}
+	return nil
+}
+
+// importLegacy copies the original tool's patterns into dir and returns its
+// ignore list. Files that cannot be read are skipped.
+func (res *InitResult) importLegacy(dir, legacy string) ([]string, error) {
+	patterns := filepath.Join(legacy, LegacyPatterns)
+	if b, err := os.ReadFile(patterns); err == nil {
+		if _, err := loadRulesBytes(b, patterns); err != nil {
+			return nil, err
+		}
+		before := len(res.Created)
+		if err := res.create(filepath.Join(dir, RulesDir, legacyRules), b); err != nil {
+			return nil, err
+		}
+		if len(res.Created) > before {
+			res.Imported = append(res.Imported, patterns)
 		}
 	}
 
-	cfgPath := filepath.Join(dir, FileName)
+	var ignores []string
+	ignoresPath := filepath.Join(legacy, LegacyIgnores)
+	if b, err := os.ReadFile(ignoresPath); err == nil {
+		if err := yaml.Unmarshal(b, &ignores); err != nil {
+			return nil, fmt.Errorf("%s: %w", ignoresPath, err)
+		}
+		res.Imported = append(res.Imported, ignoresPath)
+	}
+	return ignores, nil
+}
+
+// writeConfig creates config.yaml with the given ignore list, or adds the
+// list to an existing one.
+func (res *InitResult) writeConfig(path string, ignores []string) error {
 	tmpl := configTemplate
 	if len(ignores) > 0 {
 		tmpl = strings.Replace(tmpl, "ignore: []", "ignore:\n  - "+strings.Join(ignores, "\n  - "), 1)
 	}
 	before := len(res.Existing)
-	if err := create(cfgPath, []byte(tmpl)); err != nil {
-		return res, err
+	if err := res.create(path, []byte(tmpl)); err != nil {
+		return err
 	}
 	if len(res.Existing) > before && len(ignores) > 0 {
-		if err := mergeIgnores(cfgPath, ignores); err != nil {
-			return res, err
-		}
+		return mergeIgnores(path, ignores)
 	}
-	if err := create(filepath.Join(dir, RulesDir, exampleRules), []byte(rulesTemplate)); err != nil {
-		return res, err
-	}
-	return res, nil
+	return nil
 }
 
 // mergeIgnores adds ids to the ignore list of an existing config.yaml,
