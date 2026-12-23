@@ -24,66 +24,77 @@ func (a *App) cmdConfig(g *globals, args []string) (int, error) {
 		return exitError, usageError{"config: missing subcommand (init, validate or path)"}
 	}
 	sub, rest := args[0], args[1:]
-	var dir string
 	switch sub {
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Stdout, configUsage)
 		return exitOK, nil
 	case "path":
-		if help, err := parseCommand("config path", g, rest, func(*flag.FlagSet) {}, a.Stdout); help || err != nil {
-			return exitOK, err
-		}
-		fmt.Fprintln(a.Stdout, config.Dir(g.configDir, a.Env.Getenv, a.Env.Home))
-		return exitOK, nil
+		return a.configPath(g, rest)
 	case "init":
-		var legacy bool
-		help, err := parseCommand("config init", g, rest, func(fs *flag.FlagSet) {
-			fs.BoolVar(&legacy, "import-legacy", false, "import ~/shellclear/sensitive-patterns.yaml and ignores.yaml from the original shellclear")
-		}, a.Stdout)
-		if help || err != nil {
-			return exitOK, err
-		}
-		dir = config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)
-		res, err := config.Init(dir, a.Env.Home, legacy)
-		if err != nil {
-			return exitError, err
-		}
-		for _, p := range res.Created {
-			fmt.Fprintf(a.Stdout, "created  %s\n", displayPath(p, a.Env.Home))
-		}
-		for _, p := range res.Existing {
-			fmt.Fprintf(a.Stdout, "exists   %s (left unchanged)\n", displayPath(p, a.Env.Home))
-		}
-		for _, p := range res.Imported {
-			fmt.Fprintf(a.Stdout, "imported %s\n", displayPath(p, a.Env.Home))
-		}
-		if legacy && len(res.Imported) == 0 {
-			fmt.Fprintf(a.Stdout, "nothing to import from %s\n", displayPath(config.LegacyDir(a.Env.Home), a.Env.Home))
-		}
-		return exitOK, nil
+		return a.configInit(g, rest)
 	case "validate":
-		if help, err := parseCommand("config validate", g, rest, func(*flag.FlagSet) {}, a.Stdout); help || err != nil {
-			return exitOK, err
-		}
-		dir = config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)
-		cfg, errs := config.Validate(dir)
-		for _, e := range errs {
-			fmt.Fprintf(a.Stderr, "shellclear: %v\n", e)
-		}
-		if len(errs) > 0 {
-			return exitError, nil
-		}
-		custom := 0
-		for _, l := range cfg.CustomRules {
-			custom += len(l)
-		}
-		fmt.Fprintf(a.Stdout, "%s: OK (%d custom %s in %d %s, %d ignored, %d allow %s)\n",
-			displayPath(dir, a.Env.Home), custom, pluralize(custom, "rule", "rules"),
-			len(cfg.CustomRules), pluralize(len(cfg.CustomRules), "file", "files"), len(cfg.Ignore),
-			len(cfg.Allow), pluralize(len(cfg.Allow), "pattern", "patterns"))
-		return exitOK, nil
+		return a.configValidate(g, rest)
 	}
 	return exitError, usageError{fmt.Sprintf("config: unknown subcommand %q", sub)}
+}
+
+func (a *App) configPath(g *globals, args []string) (int, error) {
+	if help, err := parseCommand("config path", g, args, func(*flag.FlagSet) {}, a.Stdout); help || err != nil {
+		return exitOK, err
+	}
+	fmt.Fprintln(a.Stdout, config.Dir(g.configDir, a.Env.Getenv, a.Env.Home))
+	return exitOK, nil
+}
+
+func (a *App) configInit(g *globals, args []string) (int, error) {
+	var legacy bool
+	help, err := parseCommand("config init", g, args, func(fs *flag.FlagSet) {
+		fs.BoolVar(&legacy, "import-legacy", false, "import ~/shellclear/sensitive-patterns.yaml and ignores.yaml from the original shellclear")
+	}, a.Stdout)
+	if help || err != nil {
+		return exitOK, err
+	}
+	home := a.Env.Home
+	res, err := config.Init(config.Dir(g.configDir, a.Env.Getenv, home), home, legacy)
+	if err != nil {
+		return exitError, err
+	}
+	for _, p := range res.Created {
+		fmt.Fprintf(a.Stdout, "created  %s\n", displayPath(p, home))
+	}
+	for _, p := range res.Existing {
+		fmt.Fprintf(a.Stdout, "exists   %s (left unchanged)\n", displayPath(p, home))
+	}
+	for _, p := range res.Imported {
+		fmt.Fprintf(a.Stdout, "imported %s\n", displayPath(p, home))
+	}
+	if legacy && len(res.Imported) == 0 {
+		fmt.Fprintf(a.Stdout, "nothing to import from %s\n", displayPath(config.LegacyDir(home), home))
+	}
+	return exitOK, nil
+}
+
+func (a *App) configValidate(g *globals, args []string) (int, error) {
+	if help, err := parseCommand("config validate", g, args, func(*flag.FlagSet) {}, a.Stdout); help || err != nil {
+		return exitOK, err
+	}
+	dir := config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)
+	cfg, errs := config.Validate(dir)
+	for _, e := range errs {
+		fmt.Fprintf(a.Stderr, "shellclear: %v\n", e)
+	}
+	if len(errs) > 0 {
+		return exitError, nil
+	}
+	custom := 0
+	for _, l := range cfg.CustomRules {
+		custom += len(l)
+	}
+	fmt.Fprintf(a.Stdout, "%s: OK (%d custom %s in %d %s, %d ignored, %d allow %s)\n",
+		displayPath(dir, a.Env.Home), custom, pluralize(custom, "rule", "rules"),
+		len(cfg.CustomRules), pluralize(len(cfg.CustomRules), "file", "files"), len(cfg.Ignore),
+		len(cfg.Allow), pluralize(len(cfg.Allow), "pattern", "patterns"))
+	return exitOK, nil
 }
 
 // cmdMotd prints a one-line reminder when history contains secrets. It never
@@ -97,33 +108,10 @@ func (a *App) cmdMotd(g *globals, args []string, w io.Writer, isTTY bool) int {
 		return exitOK
 	}
 	start := time.Now()
-	dir := config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)
-	cfg, err := config.Load(dir)
+	checker, files, err := a.motdChecker(g)
 	if err != nil {
 		a.verbosef(g, "motd: %v", err)
 		return exitOK
-	}
-	set, err := cfg.RuleSet()
-	if err != nil {
-		a.verbosef(g, "motd: %v", err)
-		return exitOK
-	}
-	var shell history.Shell
-	if g.shell != "" {
-		if shell, err = history.ParseShell(g.shell); err != nil {
-			a.verbosef(g, "motd: %v", err)
-			return exitOK
-		}
-	}
-	files, err := detectFiles(a.Env, g, shell)
-	if err != nil {
-		a.verbosef(g, "motd: %v", err)
-		return exitOK
-	}
-	checker := &motd.Checker{
-		Scanner:   &scan.Scanner{Rules: set, Allow: cfg.Allow},
-		StateDir:  dir,
-		RulesHash: motd.RulesHash(version, set, cfg.AllowRaw),
 	}
 	n, st, err := checker.Count(files)
 	if err != nil {
@@ -131,9 +119,42 @@ func (a *App) cmdMotd(g *globals, args []string, w io.Writer, isTTY bool) int {
 	}
 	a.verbosef(g, "motd: %d files (cached %d, incremental %d, full %d) in %s",
 		len(files), st.Hits, st.Incremental, st.Full, time.Since(start).Round(time.Microsecond))
-	if n == 0 {
-		return exitOK
+	if n > 0 {
+		a.printMotd(g, w, isTTY, n)
 	}
+	return exitOK
+}
+
+// motdChecker loads the configuration and finds the files motd checks.
+func (a *App) motdChecker(g *globals) (*motd.Checker, []history.File, error) {
+	dir := config.Dir(g.configDir, a.Env.Getenv, a.Env.Home)
+	cfg, err := config.Load(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	set, err := cfg.RuleSet()
+	if err != nil {
+		return nil, nil, err
+	}
+	var shell history.Shell
+	if g.shell != "" {
+		if shell, err = history.ParseShell(g.shell); err != nil {
+			return nil, nil, err
+		}
+	}
+	files, err := detectFiles(a.Env, g, shell)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &motd.Checker{
+		Scanner:   &scan.Scanner{Rules: set, Allow: cfg.Allow},
+		StateDir:  dir,
+		RulesHash: motd.RulesHash(version, set, cfg.AllowRaw),
+	}, files, nil
+}
+
+// printMotd prints the reminder about n sensitive commands.
+func (a *App) printMotd(g *globals, w io.Writer, isTTY bool, n int) {
 	yellow, reset := "", ""
 	if isTTY && !g.noColor && a.Env.Getenv("NO_COLOR") == "" {
 		yellow, reset = "\x1b[1;33m", "\x1b[0m"
@@ -144,7 +165,6 @@ func (a *App) cmdMotd(g *globals, args []string, w io.Writer, isTTY bool) int {
 	}
 	fmt.Fprintf(w, "%s⚠ shellclear: %d sensitive %s found in history — run '%s'%s\n",
 		yellow, n, pluralize(n, "command", "commands"), findCmd, reset)
-	return exitOK
 }
 
 // invalidateCache drops the motd cache after history files were rewritten.
